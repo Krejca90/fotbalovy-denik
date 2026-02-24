@@ -1,0 +1,577 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <meta name="theme-color" content="#f59e0b" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="Fotbal Deník" />
+  <title>Fotbalový deník ⚽</title>
+  <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Barlow:wght@400;600;700&display=swap" rel="stylesheet" />
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+
+  <!-- PWA Manifest inline -->
+  <script>
+    const manifestData = {
+      name: "Fotbalový deník",
+      short_name: "Fotbal",
+      description: "Fotbalový deník gólů a turnajů",
+      start_url: ".",
+      display: "standalone",
+      background_color: "#0a0e1a",
+      theme_color: "#f59e0b",
+      orientation: "portrait",
+      icons: [
+        { src: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Ccircle cx='96' cy='96' r='96' fill='%23f59e0b'/%3E%3Ctext x='96' y='130' text-anchor='middle' font-size='110'%3E%E2%9A%BD%3C/text%3E%3C/svg%3E", sizes: "192x192", type: "image/svg+xml" },
+        { src: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 512 512'%3E%3Ccircle cx='256' cy='256' r='256' fill='%23f59e0b'/%3E%3Ctext x='256' y='340' text-anchor='middle' font-size='290'%3E%E2%9A%BD%3C/text%3E%3C/svg%3E", sizes: "512x512", type: "image/svg+xml" }
+      ]
+    };
+    const blob = new Blob([JSON.stringify(manifestData)], {type: "application/json"});
+    const manifestUrl = URL.createObjectURL(blob);
+    const link = document.createElement("link");
+    link.rel = "manifest"; link.href = manifestUrl;
+    document.head.appendChild(link);
+  </script>
+
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body { background: #0a0e1a; min-height: 100vh; overscroll-behavior: none; }
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-track { background: #0a0e1a; }
+    ::-webkit-scrollbar-thumb { background: #f59e0b; border-radius: 2px; }
+    .match-card { transition: transform 0.15s ease; cursor: pointer; }
+    .match-card:hover { transform: translateX(4px); }
+    input, textarea, select { outline: none; }
+    .photo-thumb { width: 80px; height: 80px; object-fit: cover; border-radius: 8px; border: 2px solid #1e2d4a; cursor: pointer; transition: border-color 0.2s; }
+    .photo-thumb:hover { border-color: #f59e0b; }
+    .photo-full { max-width: 100%; max-height: 70vh; border-radius: 12px; display: block; margin: 0 auto; }
+    @keyframes fadeIn { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
+    .fade-in { animation: fadeIn 0.25s ease; }
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script>
+// ─── IndexedDB helper ────────────────────────────────────────────────────────
+const DB_NAME = "fotbalDB";
+const DB_VER  = 1;
+let db = null;
+
+function openDB() {
+  return new Promise(function(resolve, reject) {
+    if (db) { resolve(db); return; }
+    var req = indexedDB.open(DB_NAME, DB_VER);
+    req.onupgradeneeded = function(e) {
+      var d = e.target.result;
+      if (!d.objectStoreNames.contains("photos")) {
+        d.createObjectStore("photos", { keyPath: "id", autoIncrement: true });
+        d.createObjectStore("data",   { keyPath: "key" });
+      }
+    };
+    req.onsuccess = function(e) { db = e.target.result; resolve(db); };
+    req.onerror   = function(e) { reject(e); };
+  });
+}
+
+function dbGet(store, key) {
+  return openDB().then(function(d) {
+    return new Promise(function(resolve, reject) {
+      var tx  = d.transaction(store, "readonly");
+      var req = tx.objectStore(store).get(key);
+      req.onsuccess = function() { resolve(req.result); };
+      req.onerror   = function() { reject(req.error); };
+    });
+  });
+}
+
+function dbPut(store, obj) {
+  return openDB().then(function(d) {
+    return new Promise(function(resolve, reject) {
+      var tx  = d.transaction(store, "readwrite");
+      var req = tx.objectStore(store).put(obj);
+      req.onsuccess = function() { resolve(req.result); };
+      req.onerror   = function() { reject(req.error); };
+    });
+  });
+}
+
+function dbDelete(store, key) {
+  return openDB().then(function(d) {
+    return new Promise(function(resolve, reject) {
+      var tx  = d.transaction(store, "readwrite");
+      var req = tx.objectStore(store).delete(key);
+      req.onsuccess = function() { resolve(); };
+      req.onerror   = function() { reject(req.error); };
+    });
+  });
+}
+
+function dbGetAll(store) {
+  return openDB().then(function(d) {
+    return new Promise(function(resolve, reject) {
+      var tx  = d.transaction(store, "readonly");
+      var req = tx.objectStore(store).getAll();
+      req.onsuccess = function() { resolve(req.result); };
+      req.onerror   = function() { reject(req.error); };
+    });
+  });
+}
+
+// Save/load app data via IndexedDB
+function saveAppData(data) {
+  return dbPut("data", { key: "seasons", value: data });
+}
+function loadAppData() {
+  return dbGet("data", "seasons").then(function(r) { return r ? r.value : null; });
+}
+
+// Photos: save blob, returns id
+function savePhoto(matchId, blob) {
+  return dbPut("photos", { matchId: matchId, blob: blob, ts: Date.now() });
+}
+function getPhotosForMatch(matchId) {
+  return dbGetAll("photos").then(function(all) {
+    return all.filter(function(p) { return p.matchId === matchId; });
+  });
+}
+function deletePhoto(id) { return dbDelete("photos", id); }
+
+// ─── Service Worker (inline) ─────────────────────────────────────────────────
+if ("serviceWorker" in navigator) {
+  var swCode = [
+    "const CACHE='fotbal-v1';",
+    "self.addEventListener('install',e=>{ e.waitUntil(caches.open(CACHE).then(c=>c.addAll([]))); self.skipWaiting(); });",
+    "self.addEventListener('activate',e=>{ e.waitUntil(clients.claim()); });",
+    "self.addEventListener('fetch',e=>{ e.respondWith(fetch(e.request).catch(()=>caches.match(e.request))); });"
+  ].join("\n");
+  var swBlob = new Blob([swCode], { type: "application/javascript" });
+  var swUrl  = URL.createObjectURL(swBlob);
+  navigator.serviceWorker.register(swUrl).catch(function() {});
+}
+
+// ─── React App ───────────────────────────────────────────────────────────────
+var h       = React.createElement;
+var useState = React.useState;
+var useEffect = React.useEffect;
+var Fragment = React.Fragment;
+
+var initialData = {
+  "2024/2025": [
+    { id: 1, date: "20.4.2025",  type: "turnaj",    name: "Turnaj Plaňany",          goals: null, opponents: [], note: "" },
+    { id: 2, date: "25.5.2025",  type: "turnaj",    name: "Turnaj Český Brod",        goals: null, opponents: [], note: "" },
+    { id: 3, date: "14.6.2025",  type: "turnaj",    name: "Turnaj Veltruby",          goals: null, opponents: [], note: "" },
+  ],
+  "2025/2026": [
+    { id: 4,  date: "24.9.2025",  type: "pratelsky", name: "Přátelský zápas Štitary", goals: 1,  opponents: [{ name: "Ratboř",       goals: 1  }], note: "" },
+    { id: 5,  date: "28.9.2025",  type: "turnaj",    name: "Turnaj Český Brod",        goals: 1,  opponents: [{ name: "Český Brod",   goals: 1  }], note: "" },
+    { id: 6,  date: "18.10.2025", type: "turnaj",    name: "Turnaj Český Brod",        goals: 1,  opponents: [{ name: "Kolín",         goals: 1  }], note: "" },
+    { id: 7,  date: "15.11.2025", type: "turnaj",    name: "Turnaj Hala Borky",        goals: 3,  opponents: [{ name: "Český Brod",   goals: 3  }], note: "" },
+    { id: 8,  date: "7.12.2025",  type: "turnaj",    name: "Turnaj Hala Borky",        goals: 1,  opponents: [{ name: "Český Brod",   goals: 1  }], note: "" },
+    { id: 9,  date: "20.12.2025", type: "turnaj",    name: "Turnaj Hala Borky",        goals: 3,  opponents: [{ name: "Kolín", goals: null }, { name: "Krakovany", goals: null }], note: "" },
+    { id: 10, date: "10.1.2026",  type: "turnaj",    name: "Turnaj U6 Hala Borky",     goals: 14, opponents: [{ name: "Český Brod",   goals: 14 }], note: "" },
+    { id: 11, date: "25.1.2026",  type: "turnaj",    name: "Turnaj Hala Borky",        goals: 1,  opponents: [{ name: "Český Brod",   goals: 1  }], note: "" },
+    { id: 12, date: "8.2.2026",   type: "turnaj",    name: "Turnaj Hala Borky",        goals: 3,  opponents: [{ name: "Kolín", goals: null }, { name: "Veltruby", goals: null }, { name: "Červené Pečky", goals: null }], note: "" },
+  ],
+};
+
+var SEASONS    = ["2024/2025", "2025/2026"];
+var typeLabels = {
+  turnaj:    { label: "TURNAJ",    color: "#f59e0b" },
+  pratelsky: { label: "PŘÁTELSKÝ", color: "#60a5fa" },
+  liga:      { label: "LIGA",      color: "#34d399" },
+};
+
+function Ball(props) {
+  var size = props.size || 24;
+  return h("svg", { width: size, height: size, viewBox: "0 0 24 24", fill: "none", style: props.style || {} },
+    h("circle",  { cx:"12", cy:"12", r:"11", stroke:"white", strokeWidth:"1.5", fill:"none" }),
+    h("polygon", { points:"12,4 15.5,8 12,12 8.5,8",   fill:"white", opacity:"0.9" }),
+    h("polygon", { points:"12,12 15.5,8 20,10 19,15",  fill:"white", opacity:"0.6" }),
+    h("polygon", { points:"12,12 8.5,8 4,10 5,15",     fill:"white", opacity:"0.6" }),
+    h("polygon", { points:"12,12 19,15 17,20 12,20",   fill:"white", opacity:"0.8" }),
+    h("polygon", { points:"12,12 5,15 7,20 12,20",     fill:"white", opacity:"0.8" })
+  );
+}
+
+// ── PhotoGallery component ────────────────────────────────────────────────────
+function PhotoGallery(props) {
+  var matchId    = props.matchId;
+  var _photos    = useState([]); var photos = _photos[0]; var setPhotos = _photos[1];
+  var _lightbox  = useState(null); var lightbox = _lightbox[0]; var setLightbox = _lightbox[1];
+  var _loading   = useState(false); var loading = _loading[0]; var setLoading = _loading[1];
+
+  useEffect(function() {
+    getPhotosForMatch(matchId).then(function(ps) {
+      var urls = ps.map(function(p) { return { id: p.id, url: URL.createObjectURL(p.blob) }; });
+      setPhotos(urls);
+    });
+  }, [matchId]);
+
+  function handleFileChange(e) {
+    var files = Array.from(e.target.files);
+    if (!files.length) return;
+    setLoading(true);
+    Promise.all(files.map(function(f) { return savePhoto(matchId, f); }))
+      .then(function() { return getPhotosForMatch(matchId); })
+      .then(function(ps) {
+        var urls = ps.map(function(p) { return { id: p.id, url: URL.createObjectURL(p.blob) }; });
+        setPhotos(urls);
+        setLoading(false);
+      });
+    e.target.value = "";
+  }
+
+  function handleDelete(photoId, url) {
+    URL.revokeObjectURL(url);
+    deletePhoto(photoId).then(function() {
+      setPhotos(function(prev) { return prev.filter(function(p) { return p.id !== photoId; }); });
+      if (lightbox && lightbox.id === photoId) setLightbox(null);
+    });
+  }
+
+  var inputStyle = { display:"none" };
+  var addBtnStyle = { width:80, height:80, borderRadius:8, border:"2px dashed #2a3a52", background:"transparent", color:"#4a6080", fontSize:28, cursor:"pointer", display:"flex", alignItems:"center", justifyContent:"center", flexShrink:0 };
+
+  return h("div", null,
+    h("div", { style:{ fontFamily:"'Barlow',sans-serif", fontSize:11, color:"#4a6080", letterSpacing:1, marginBottom:8 } }, "FOTKY Z TURNAJE"),
+    h("div", { style:{ display:"flex", flexWrap:"wrap", gap:8 } },
+      photos.map(function(p) {
+        return h("div", { key: p.id, style:{ position:"relative" } },
+          h("img", { src: p.url, className:"photo-thumb", onClick:function(){ setLightbox(p); }, alt:"foto" }),
+          h("button", {
+            onClick: function(e) { e.stopPropagation(); handleDelete(p.id, p.url); },
+            style: { position:"absolute", top:-6, right:-6, width:20, height:20, borderRadius:"50%", background:"#ef4444", border:"none", color:"white", fontSize:12, cursor:"pointer", display:"flex", alignItems:"center", justifyContent:"center", lineHeight:1 }
+          }, "\u2715")
+        );
+      }),
+      h("label", { style: addBtnStyle },
+        loading ? h("span", { style:{fontSize:14,color:"#4a6080"} }, "...") : "+",
+        h("input", { type:"file", accept:"image/*", multiple:true, style:inputStyle, onChange:handleFileChange })
+      )
+    ),
+
+    // Lightbox
+    lightbox && h("div", {
+      onClick: function() { setLightbox(null); },
+      style: { position:"fixed", inset:0, background:"rgba(0,0,0,0.95)", zIndex:200, display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", padding:20 }
+    },
+      h("img", { src: lightbox.url, className:"photo-full", onClick:function(e){ e.stopPropagation(); }, alt:"foto" }),
+      h("button", {
+        onClick: function(e) { e.stopPropagation(); handleDelete(lightbox.id, lightbox.url); setLightbox(null); },
+        style: { marginTop:16, padding:"10px 24px", background:"#ef4444", border:"none", borderRadius:8, color:"white", fontFamily:"'Bebas Neue',Arial", fontSize:16, letterSpacing:2, cursor:"pointer" }
+      }, "🗑 SMAZAT FOTKU"),
+      h("button", {
+        onClick: function() { setLightbox(null); },
+        style: { marginTop:8, padding:"8px 24px", background:"transparent", border:"1px solid #2a3a52", borderRadius:8, color:"#4a6080", fontFamily:"'Bebas Neue',Arial", fontSize:14, letterSpacing:2, cursor:"pointer" }
+      }, "ZAVŘÍT")
+    )
+  );
+}
+
+// ── Main App ──────────────────────────────────────────────────────────────────
+function App() {
+  var _s  = useState(initialData);   var seasons       = _s[0];  var setSeasons       = _s[1];
+  var _as = useState("2025/2026");   var activeSeason  = _as[0]; var setActiveSeason  = _as[1];
+  var _sm = useState(null);          var selectedMatch = _sm[0]; var setSelectedMatch = _sm[1];
+  var _eg = useState("");            var editGoals     = _eg[0]; var setEditGoals     = _eg[1];
+  var _eo = useState([]);            var editOppGoals  = _eo[0]; var setEditOppGoals  = _eo[1];
+  var _en = useState("");            var editNote      = _en[0]; var setEditNote      = _en[1];
+  var _sf = useState(false);         var showAddForm   = _sf[0]; var setShowAddForm   = _sf[1];
+  var _v  = useState("list");        var view          = _v[0];  var setView          = _v[1];
+  var _nm = useState({ date:"", type:"turnaj", name:"", location:"", note:"" });
+  var newMatch = _nm[0]; var setNewMatch = _nm[1];
+  var _no = useState([{name:""}]); var newOpponents = _no[0]; var setNewOpponents = _no[1];
+  var _loaded = useState(false); var loaded = _loaded[0]; var setLoaded = _loaded[1];
+
+  // Load data from IndexedDB on mount
+  useEffect(function() {
+    loadAppData().then(function(saved) {
+      if (saved) setSeasons(saved);
+      setLoaded(true);
+    }).catch(function() { setLoaded(true); });
+  }, []);
+
+  var matches      = seasons[activeSeason] || [];
+  var totalGoals   = Object.values(seasons).flat().reduce(function(a,m){ return a+(m.goals||0); }, 0);
+  var seasonGoals  = matches.reduce(function(a,m){ return a+(m.goals||0); }, 0);
+  var matchesLogged = matches.filter(function(m){ return m.goals!==null; }).length;
+
+  function updateSeasons(data) { setSeasons(data); saveAppData(data); }
+
+  function openMatch(match) {
+    var fresh = (seasons[activeSeason] || []).find(function(m){ return m.id === match.id; }) || match;
+    setSelectedMatch(fresh);
+    setEditNote(fresh.note || "");
+    if (fresh.opponents.length > 1) {
+      setEditOppGoals(fresh.opponents.map(function(o){ return { name:o.name, goals:o.goals!==null?String(o.goals):"" }; }));
+      setEditGoals("");
+    } else {
+      setEditGoals(fresh.goals!==null?String(fresh.goals):"");
+      setEditOppGoals([]);
+    }
+  }
+
+  function saveMatch() {
+    var updatedOpponents, totalG;
+    if (selectedMatch.opponents.length > 1) {
+      updatedOpponents = editOppGoals.map(function(o){ return { name:o.name, goals:o.goals===""?null:(parseInt(o.goals)||0) }; });
+      totalG = updatedOpponents.reduce(function(s,o){ return s+(o.goals||0); }, 0);
+    } else {
+      var g = editGoals===""?null:parseInt(editGoals);
+      totalG = isNaN(g)?null:g;
+      updatedOpponents = selectedMatch.opponents.map(function(o){ return Object.assign({},o,{goals:totalG}); });
+    }
+    var newData = Object.assign({}, seasons);
+    newData[activeSeason] = seasons[activeSeason].map(function(m){
+      return m.id===selectedMatch.id ? Object.assign({},m,{goals:totalG,opponents:updatedOpponents,note:editNote}) : m;
+    });
+    updateSeasons(newData);
+    setSelectedMatch(null);
+  }
+
+  function addMatch() {
+    var opList = newOpponents.filter(function(o){ return o.name.trim(); }).map(function(o){ return {name:o.name.trim(),goals:null}; });
+    var match = { id:Date.now(), date:newMatch.date, type:newMatch.type, name:newMatch.name||("Turnaj "+newMatch.location), goals:null, opponents:opList, note:newMatch.note };
+    var newData = Object.assign({}, seasons);
+    newData[activeSeason] = seasons[activeSeason].concat([match]);
+    updateSeasons(newData);
+    setNewMatch({date:"",type:"turnaj",name:"",location:"",note:""});
+    setNewOpponents([{name:""}]);
+    setShowAddForm(false);
+  }
+
+  var topMatches = matches.slice().filter(function(m){ return m.goals>0; }).sort(function(a,b){ return b.goals-a.goals; }).slice(0,3);
+
+  var inputStyle = { width:"100%", background:"#0d1325", border:"1px solid #1e2d4a", borderRadius:8, padding:"8px 12px", color:"white", fontFamily:"'Barlow',sans-serif", fontSize:14 };
+  var labelStyle = { fontFamily:"'Barlow',sans-serif", fontSize:11, color:"#4a6080", marginBottom:4, letterSpacing:1, display:"block" };
+  function goalBtn(active) { return { width:48, height:48, borderRadius:8, border:"2px solid "+(active?"#f59e0b":"#1e2d4a"), background:active?"#f59e0b20":"#0d1325", color:active?"#f59e0b":"#4a6080", fontFamily:"'Bebas Neue',Arial", fontSize:22, cursor:"pointer" }; }
+  function oppBtn(active)  { return { width:44, height:44, borderRadius:8, border:"2px solid "+(active?"#f59e0b":"#1e2d4a"), background:active?"#f59e0b20":"#0d1325", color:active?"#f59e0b":"#4a6080", fontFamily:"'Bebas Neue',Arial", fontSize:20, cursor:"pointer" }; }
+
+  if (!loaded) return h("div", { style:{ minHeight:"100vh", background:"#0a0e1a", display:"flex", alignItems:"center", justifyContent:"center" } },
+    h("div", { style:{ fontSize:24, color:"#f59e0b", fontFamily:"'Bebas Neue',Arial", letterSpacing:3 } }, "⚽ NAČÍTÁM...")
+  );
+
+  return h("div", { style:{ minHeight:"100vh", background:"linear-gradient(160deg,#0a0e1a 0%,#0d1628 50%,#060c1a 100%)", fontFamily:"'Bebas Neue','Arial Black',Arial,sans-serif", color:"white", overflowX:"hidden" } },
+
+    // ── HEADER ──
+    h("div", { style:{ background:"linear-gradient(135deg,#f59e0b,#ef4444)", position:"relative", overflow:"hidden" } },
+      h("div",{style:{position:"absolute",opacity:0.08,top:"0%",   left:"0%",  transform:"rotate(0deg)"}},   h(Ball,{size:60})),
+      h("div",{style:{position:"absolute",opacity:0.08,bottom:"5%",left:"20%", transform:"rotate(40deg)"}},  h(Ball,{size:80})),
+      h("div",{style:{position:"absolute",opacity:0.08,top:"10%",  left:"45%", transform:"rotate(70deg)"}},  h(Ball,{size:100})),
+      h("div",{style:{position:"absolute",opacity:0.08,bottom:"0%",left:"65%", transform:"rotate(110deg)"}}, h(Ball,{size:120})),
+      h("div",{style:{position:"absolute",opacity:0.08,top:"20%",  left:"85%", transform:"rotate(150deg)"}}, h(Ball,{size:90})),
+      h("div", { style:{ padding:"24px 20px 20px", position:"relative", zIndex:1 } },
+        h("div", { style:{ display:"flex", alignItems:"center", gap:12, marginBottom:4 } },
+          h(Ball, { size:32 }),
+          h("div", null,
+            h("div", { style:{ fontSize:32, letterSpacing:4, lineHeight:1, color:"white", textShadow:"0 2px 8px rgba(0,0,0,0.3)" } }, "FOTBALOVÝ DENÍK"),
+            h("div", { style:{ fontSize:13, fontFamily:"'Barlow',sans-serif", fontWeight:600, opacity:0.85, letterSpacing:2 } }, "⚽ MŮJ FOTBALOVÝ PŘÍBĚH")
+          )
+        ),
+        h("div", { style:{ display:"inline-flex", alignItems:"center", gap:8, background:"rgba(0,0,0,0.25)", borderRadius:20, padding:"6px 14px", marginTop:8 } },
+          h("span", { style:{ fontSize:22 } }, "🥅"),
+          h("span", { style:{ fontFamily:"'Barlow',sans-serif", fontSize:14, fontWeight:700 } },
+            "CELKEM GÓLŮ: ", h("span", { style:{ fontSize:20 } }, totalGoals)
+          )
+        )
+      )
+    ),
+
+    // ── SEASON TABS ──
+    h("div", { style:{ display:"flex", background:"#0d1628", borderBottom:"2px solid #1e2d4a", padding:"0 16px" } },
+      SEASONS.map(function(s) {
+        return h("button", { key:s, onClick:function(){ setActiveSeason(s); }, style:{ background:"none", border:"none", cursor:"pointer", fontFamily:"'Bebas Neue',Arial", fontSize:16, letterSpacing:2, color:activeSeason===s?"#f59e0b":"#4a6080", padding:"12px 16px", borderBottom:activeSeason===s?"3px solid #f59e0b":"3px solid transparent", marginBottom:-2, opacity:activeSeason===s?1:0.6 } }, s);
+      }).concat([
+        h("button", { key:"stats", onClick:function(){ setView(view==="list"?"stats":"list"); }, style:{ background:"none", border:"none", cursor:"pointer", fontFamily:"'Bebas Neue',Arial", fontSize:16, letterSpacing:2, color:view==="stats"?"#34d399":"#4a6080", padding:"12px 16px", borderBottom:view==="stats"?"3px solid #34d399":"3px solid transparent", marginBottom:-2, marginLeft:"auto", opacity:view==="stats"?1:0.6 } }, "📊 STATS")
+      ])
+    ),
+
+    // ── SEASON BAR ──
+    h("div", { style:{ display:"flex", background:"#111827", borderBottom:"1px solid #1e2d4a" } },
+      h("div", { style:{ flex:1, textAlign:"center", padding:"10px 4px", borderRight:"1px solid #1e2d4a" } },
+        h("div", { style:{ fontSize:18, color:"white", lineHeight:1 } }, matches.length),
+        h("div", { style:{ fontFamily:"'Barlow',sans-serif", fontSize:10, color:"#4a6080", fontWeight:600, letterSpacing:1, marginTop:2 } }, "TURNAJE")
+      ),
+      h("div", { style:{ flex:1, textAlign:"center", padding:"10px 4px", borderRight:"1px solid #1e2d4a" } },
+        h("div", { style:{ fontSize:22, color:"#f59e0b", lineHeight:1 } }, seasonGoals),
+        h("div", { style:{ fontFamily:"'Barlow',sans-serif", fontSize:10, color:"#4a6080", fontWeight:600, letterSpacing:1, marginTop:2 } }, "GÓLY")
+      ),
+      h("div", { style:{ flex:1, textAlign:"center", padding:"10px 4px" } },
+        h("div", { style:{ fontSize:18, color:"white", lineHeight:1 } }, matchesLogged+"/"+matches.length),
+        h("div", { style:{ fontFamily:"'Barlow',sans-serif", fontSize:10, color:"#4a6080", fontWeight:600, letterSpacing:1, marginTop:2 } }, "ZAPSÁNO")
+      )
+    ),
+
+    // ── STATS VIEW ──
+    view==="stats" && h("div", { style:{ padding:16 } },
+      h("div", { style:{ fontSize:22, letterSpacing:3, marginBottom:16, color:"#34d399" } }, "🏆 TOP VÝKONY — "+activeSeason),
+      topMatches.length===0
+        ? h("div", { style:{ textAlign:"center", padding:32, fontFamily:"'Barlow',sans-serif", color:"#4a6080", fontSize:14 } }, "Zatím žádné góly nezapsány.")
+        : topMatches.map(function(m,i){
+            return h("div", { key:m.id, style:{ display:"flex", alignItems:"center", gap:12, background:i===0?"linear-gradient(135deg,#1a2540,#1e3050)":"#111827", border:"1px solid "+(i===0?"#f59e0b40":"#1e2d4a"), borderRadius:12, padding:"14px 16px", marginBottom:10 } },
+              h("div", { style:{ fontSize:28, width:36, textAlign:"center" } }, i===0?"🥇":i===1?"🥈":"🥉"),
+              h("div", { style:{ flex:1 } },
+                h("div", { style:{ fontSize:16, letterSpacing:1 } }, m.name),
+                h("div", { style:{ fontFamily:"'Barlow',sans-serif", fontSize:12, color:"#6b8cba" } }, m.date)
+              ),
+              h("div", { style:{ fontSize:36, color:"#f59e0b", lineHeight:1, textShadow:"0 0 20px rgba(245,158,11,0.5)" } },
+                m.goals, h("span", { style:{ fontSize:14, color:"#6b8cba", marginLeft:4 } }, "GÓL"+(m.goals===1?"":m.goals<5?"Y":"Ů"))
+              )
+            );
+          }),
+      h("div", { style:{ fontSize:18, letterSpacing:3, marginTop:24, marginBottom:12, color:"#60a5fa" } }, "📅 PŘEHLED ZÁPASŮ"),
+      matches.map(function(m){
+        return h("div", { key:m.id, style:{ display:"flex", alignItems:"center", gap:10, padding:"8px 12px", marginBottom:6, background:"#0d1628", borderRadius:8, borderLeft:"3px solid "+(m.goals?"#f59e0b":"#1e2d4a") } },
+          h("div", { style:{ fontFamily:"'Barlow',sans-serif", fontSize:12, color:"#4a6080", width:80 } }, m.date),
+          h("div", { style:{ flex:1, fontFamily:"'Barlow',sans-serif", fontSize:13, color:"#8ba3c0" } }, m.name),
+          h("div", { style:{ fontSize:18, color:m.goals?"#f59e0b":"#2a3a52", minWidth:40, textAlign:"right" } }, m.goals!==null?(m.goals+"⚽"):"—")
+        );
+      })
+    ),
+
+    // ── LIST VIEW ──
+    view==="list" && h("div", { style:{ padding:16 } },
+      matches.map(function(match) {
+        var ti   = typeLabels[match.type]||typeLabels.turnaj;
+        var hasG = match.goals!==null;
+        return h("div", { key:match.id, className:"match-card", onClick:function(){ openMatch(match); }, style:{ background:hasG?"linear-gradient(135deg,#111827,#131f35)":"#0d1325", border:"1px solid "+(hasG?"#f59e0b30":"#1a2540"), borderLeft:"4px solid "+(hasG?"#f59e0b":"#2a3a52"), borderRadius:12, padding:"14px 16px", marginBottom:10, display:"flex", alignItems:"center", gap:14 } },
+          h("div", { style:{ minWidth:44, textAlign:"center", background:"#0a0e1a", borderRadius:8, padding:"6px 4px" } },
+            h("div", { style:{ fontSize:16, color:"#f59e0b", lineHeight:1 } }, match.date.split(".").slice(0,2).join(".")+"."),
+            h("div", { style:{ fontFamily:"'Barlow',sans-serif", fontSize:10, color:"#4a6080" } }, match.date.split(".")[2])
+          ),
+          h("div", { style:{ flex:1, minWidth:0 } },
+            h("div", { style:{ display:"flex", alignItems:"center", gap:8, marginBottom:4 } },
+              h("span", { style:{ fontSize:10, fontFamily:"'Barlow',sans-serif", fontWeight:700, letterSpacing:1, color:ti.color, background:ti.color+"20", borderRadius:4, padding:"1px 6px" } }, ti.label)
+            ),
+            h("div", { style:{ fontSize:15, letterSpacing:1, lineHeight:1.2 } }, match.name),
+            match.opponents.length>0 && h("div", { style:{ fontFamily:"'Barlow',sans-serif", fontSize:11, marginTop:4, display:"flex", flexWrap:"wrap", gap:4 } },
+              match.opponents.map(function(o,i){
+                return h("span", { key:i, style:{ background:"#0a0e1a", borderRadius:4, padding:"1px 6px", border:"1px solid "+(o.goals!==null?"#f59e0b40":"#1e2d4a"), color:o.goals!==null?"#f59e0b":"#4a6080" } },
+                  "vs "+o.name+(o.goals!==null?" — "+o.goals+"⚽":"")
+                );
+              })
+            ),
+            match.note && h("div", { style:{ fontFamily:"'Barlow',sans-serif", fontSize:11, color:"#6b8cba", marginTop:4, fontStyle:"italic" } }, match.note)
+          ),
+          h("div", { style:{ textAlign:"center", minWidth:56 } },
+            hasG
+              ? h(Fragment, null,
+                  h("div", { style:{ fontSize:34, color:"#f59e0b", lineHeight:1, textShadow:"0 0 16px rgba(245,158,11,0.6)" } }, match.goals),
+                  h("div", { style:{ fontFamily:"'Barlow',sans-serif", fontSize:10, color:"#f59e0b80" } }, "GÓL"+(match.goals===1?"":match.goals<5?"Y":"Ů"))
+                )
+              : h("div", { style:{ width:44, height:44, borderRadius:"50%", border:"2px dashed #2a3a52", display:"flex", alignItems:"center", justifyContent:"center", fontSize:20, color:"#2a3a52" } }, "+")
+          )
+        );
+      }),
+
+      // ADD BUTTON
+      h("button", { onClick:function(){ setShowAddForm(!showAddForm); }, style:{ width:"100%", padding:14, marginTop:8, background:showAddForm?"#1a2540":"transparent", border:"2px dashed #2a3a52", borderRadius:12, color:"#4a6080", fontFamily:"'Bebas Neue',Arial", fontSize:18, letterSpacing:3, cursor:"pointer" } },
+        showAddForm?"✕ ZRUŠIT":"+ PŘIDAT ZÁPAS"
+      ),
+
+      showAddForm && h("div", { style:{ background:"#111827", border:"1px solid #1e2d4a", borderRadius:12, padding:16, marginTop:10 } },
+        h("div", { style:{ fontSize:16, letterSpacing:2, marginBottom:12, color:"#f59e0b" } }, "NOVÝ ZÁPAS"),
+        [{ label:"DATUM (NPŘ. 15.3.2026)", key:"date" }, { label:"NÁZEV", key:"name" }, { label:"MÍSTO", key:"location" }].map(function(f){
+          return h("div", { key:f.key, style:{ marginBottom:10 } },
+            h("label", { style:labelStyle }, f.label),
+            h("input", { type:"text", value:newMatch[f.key], onChange:function(e){ setNewMatch(Object.assign({},newMatch,{[f.key]:e.target.value})); }, style:inputStyle })
+          );
+        }),
+        h("div", { style:{ marginBottom:10 } },
+          h("label", { style:labelStyle }, "TYP"),
+          h("select", { value:newMatch.type, onChange:function(e){ setNewMatch(Object.assign({},newMatch,{type:e.target.value})); }, style:inputStyle },
+            h("option",{value:"turnaj"},"Turnaj"),
+            h("option",{value:"pratelsky"},"Přátelský zápas"),
+            h("option",{value:"liga"},"Liga")
+          )
+        ),
+        h("div", { style:{ marginBottom:10 } },
+          h("label", { style:labelStyle }, "SOUPEŘI"),
+          newOpponents.map(function(op,i){
+            return h("div", { key:i, style:{ display:"flex", gap:6, marginBottom:6 } },
+              h("input", { type:"text", placeholder:"Soupeř "+(i+1), value:op.name, onChange:function(e){ var u=newOpponents.slice(); u[i]={name:e.target.value}; setNewOpponents(u); }, style:Object.assign({},inputStyle,{flex:1}) }),
+              newOpponents.length>1 && h("button", { onClick:function(){ setNewOpponents(newOpponents.filter(function(_,j){ return j!==i; })); }, style:{ background:"#1a2540", border:"1px solid #2a3a52", borderRadius:6, color:"#ef4444", cursor:"pointer", padding:"0 10px", fontSize:16 } }, "✕")
+            );
+          }),
+          h("button", { onClick:function(){ setNewOpponents(newOpponents.concat([{name:""}])); }, style:{ background:"transparent", border:"1px dashed #2a3a52", borderRadius:6, color:"#4a6080", cursor:"pointer", padding:"6px 12px", fontFamily:"'Barlow',sans-serif", fontSize:12, marginTop:2 } }, "+ Přidat soupeře")
+        ),
+        h("div", { style:{ marginBottom:12 } },
+          h("label", { style:labelStyle }, "POZNÁMKA"),
+          h("input", { type:"text", value:newMatch.note, onChange:function(e){ setNewMatch(Object.assign({},newMatch,{note:e.target.value})); }, style:inputStyle })
+        ),
+        h("button", { onClick:addMatch, style:{ width:"100%", padding:12, background:"linear-gradient(135deg,#f59e0b,#ef4444)", border:"none", borderRadius:8, cursor:"pointer", fontFamily:"'Bebas Neue',Arial", fontSize:18, letterSpacing:3, color:"white" } }, "⚽ PŘIDAT ZÁPAS")
+      )
+    ),
+
+    // ── MODAL ──
+    selectedMatch && h("div", { onClick:function(){ setSelectedMatch(null); }, style:{ position:"fixed", inset:0, background:"rgba(0,0,0,0.85)", display:"flex", alignItems:"flex-end", justifyContent:"center", zIndex:100, backdropFilter:"blur(4px)" } },
+      h("div", { onClick:function(e){ e.stopPropagation(); }, className:"fade-in", style:{ background:"linear-gradient(160deg,#0d1628,#111827)", border:"1px solid #1e2d4a", borderRadius:"20px 20px 0 0", padding:"24px 20px 40px", width:"100%", maxWidth:520, maxHeight:"92vh", overflowY:"auto" } },
+
+        h("div", { style:{ width:40, height:4, background:"#2a3a52", borderRadius:2, margin:"0 auto 20px" } }),
+        h("div", { style:{ display:"flex", alignItems:"center", gap:10, marginBottom:20 } },
+          h(Ball, { size:28 }),
+          h("div", null,
+            h("div", { style:{ fontSize:18, letterSpacing:2 } }, selectedMatch.name),
+            h("div", { style:{ fontFamily:"'Barlow',sans-serif", fontSize:12, color:"#4a6080" } }, selectedMatch.date)
+          )
+        ),
+
+        // Goals section
+        selectedMatch.opponents.length>1
+          ? h("div", { style:{ marginBottom:20 } },
+              h("div", { style:{ fontFamily:"'Barlow',sans-serif", fontSize:11, color:"#4a6080", letterSpacing:1, marginBottom:10 } }, "KOLIK GÓLŮ JSI DAL KOMU?"),
+              editOppGoals.map(function(o,i){
+                return h("div", { key:i, style:{ marginBottom:12 } },
+                  h("div", { style:{ fontFamily:"'Barlow',sans-serif", fontSize:13, color:"#8ba3c0", marginBottom:6 } }, "🆚 "+o.name),
+                  h("div", { style:{ display:"flex", gap:6, flexWrap:"wrap" } },
+                    [0,1,2,3,4,5,6,7,8].map(function(n){
+                      return h("button", { key:n, onClick:function(){ var u=editOppGoals.slice(); u[i]=Object.assign({},u[i],{goals:String(n)}); setEditOppGoals(u); }, style:oppBtn(o.goals===String(n)) }, n);
+                    })
+                  )
+                );
+              }),
+              h("div", { style:{ marginTop:8, padding:"8px 12px", background:"#0d1325", borderRadius:8, fontFamily:"'Barlow',sans-serif", fontSize:13, color:"#6b8cba", display:"flex", justifyContent:"space-between" } },
+                h("span", null, "Celkem gólů:"),
+                h("span", { style:{ color:"#f59e0b", fontWeight:700, fontSize:16 } }, editOppGoals.reduce(function(s,o){ return s+(parseInt(o.goals)||0); },0)+" ⚽")
+              )
+            )
+          : h("div", { style:{ marginBottom:20 } },
+              h("div", { style:{ fontFamily:"'Barlow',sans-serif", fontSize:11, color:"#4a6080", letterSpacing:1, marginBottom:8 } },
+                "KOLIK GÓLŮ JSI DAL?",
+                selectedMatch.opponents[0] && h("span", { style:{ color:"#8ba3c0", marginLeft:6 } }, "vs "+selectedMatch.opponents[0].name)
+              ),
+              h("div", { style:{ display:"flex", gap:8, flexWrap:"wrap" } },
+                [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15].map(function(n){
+                  return h("button", { key:n, onClick:function(){ setEditGoals(String(n)); }, style:goalBtn(editGoals===String(n)) }, n);
+                })
+              )
+            ),
+
+        // Note
+        h("div", { style:{ marginBottom:20 } },
+          h("div", { style:{ fontFamily:"'Barlow',sans-serif", fontSize:11, color:"#4a6080", letterSpacing:1, marginBottom:8 } }, "POZNÁMKA"),
+          h("textarea", { value:editNote, onChange:function(e){ setEditNote(e.target.value); }, placeholder:"Jak se zápas/turnaj povedl?", rows:3, style:{ width:"100%", background:"#0d1325", border:"1px solid #1e2d4a", borderRadius:8, padding:"10px 12px", color:"white", resize:"none", fontFamily:"'Barlow',sans-serif", fontSize:14 } })
+        ),
+
+        // Save button
+        h("div", { style:{ display:"flex", gap:10, marginBottom:24 } },
+          h("button", { onClick:function(){ setSelectedMatch(null); }, style:{ flex:1, padding:14, background:"transparent", border:"1px solid #2a3a52", borderRadius:10, color:"#4a6080", cursor:"pointer", fontFamily:"'Bebas Neue',Arial", fontSize:16, letterSpacing:2 } }, "ZRUŠIT"),
+          h("button", { onClick:saveMatch, style:{ flex:2, padding:14, background:"linear-gradient(135deg,#f59e0b,#ef4444)", border:"none", borderRadius:10, cursor:"pointer", fontFamily:"'Bebas Neue',Arial", fontSize:18, letterSpacing:3, color:"white", boxShadow:"0 4px 20px rgba(245,158,11,0.3)" } }, "⚽ ULOŽIT GÓLY")
+        ),
+
+        // Divider
+        h("div", { style:{ borderTop:"1px solid #1e2d4a", paddingTop:20 } },
+          h(PhotoGallery, { matchId: selectedMatch.id })
+        )
+      )
+    )
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(h(App, null));
+</script>
+</body>
+</html>
